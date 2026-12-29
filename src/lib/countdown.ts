@@ -2,17 +2,16 @@ import type { IsoDate } from '@/api/types';
 
 import { parseIsoDate, todayIsoDate } from './date';
 
-const MINUTE = 60_000;
-const DAY_MINUTES = 24 * 60;
+const DAY_SECONDS = 24 * 60 * 60;
 
 export type CountdownState =
-  | { status: 'upcoming'; days: number; hours: number; minutes: number }
+  | { status: 'upcoming'; days: number; hours: number; minutes: number; seconds: number }
   | { status: 'today' }
   | { status: 'released'; daysAgo: number };
 
 /**
  * Відлік до локальної півночі дня прем'єри (TMDB не дає часу виходу для більшості регіонів).
- * Хвилини округлюємо вгору: за 30 секунд до півночі показуємо 0:0:1, а не 0:0:0.
+ * Секунди округлюємо вгору, щоб 0:0:0:0 не з'являлося до самої півночі.
  */
 export function getCountdown(date: IsoDate, nowMs: number): CountdownState {
   const today = todayIsoDate(new Date(nowMs));
@@ -20,16 +19,17 @@ export function getCountdown(date: IsoDate, nowMs: number): CountdownState {
 
   const target = parseIsoDate(date).getTime();
   if (date < today) {
-    const daysAgo = Math.round((parseIsoDate(today).getTime() - target) / (DAY_MINUTES * MINUTE));
+    const daysAgo = Math.round((parseIsoDate(today).getTime() - target) / (DAY_SECONDS * 1000));
     return { status: 'released', daysAgo };
   }
 
-  const totalMinutes = Math.ceil((target - nowMs) / MINUTE);
+  const totalSeconds = Math.ceil((target - nowMs) / 1000);
   return {
     status: 'upcoming',
-    days: Math.floor(totalMinutes / DAY_MINUTES),
-    hours: Math.floor((totalMinutes % DAY_MINUTES) / 60),
-    minutes: totalMinutes % 60,
+    days: Math.floor(totalSeconds / DAY_SECONDS),
+    hours: Math.floor((totalSeconds % DAY_SECONDS) / 3600),
+    minutes: Math.floor((totalSeconds % 3600) / 60),
+    seconds: totalSeconds % 60,
   };
 }
 

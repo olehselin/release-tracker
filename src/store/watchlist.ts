@@ -2,7 +2,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
-import type { IsoDate, MediaDetails, MediaType, ReleaseInfo } from '@/api/types';
+import { defaultReleaseType, trackedRelease } from '@/api/release';
+import type { IsoDate, MediaDetails, MediaType, NextSeason, ReleaseInfo, TrackedReleaseType } from '@/api/types';
 
 import { WATCHLIST_STORAGE_KEY, WATCHLIST_STORAGE_VERSION } from './keys';
 
@@ -24,7 +25,23 @@ export interface WatchlistItem {
   title: string;
   originalTitle: string;
   posterPath: string | null;
+  /**
+   * Реліз, який відстежуємо: для фільму — кіно або цифра (див. trackedReleaseType), для серіалу —
+   * наступна серія чи сезон. Сортування, таймер, нагадування, календар і віджет читають лише його.
+   */
   release: ReleaseInfo | null;
+  /** Що обрав користувач. Для серіалів не використовується. */
+  trackedReleaseType: TrackedReleaseType;
+  /** Обидві дати фільму. undefined — серіал або запис, ще не звірений із TMDB. */
+  theatricalReleaseDate?: IsoDate | null;
+  digitalReleaseDate?: IsoDate | null;
+  /** Немає в записах, збережених до появи цього поля, — з'явиться після синхронізації. */
+  nextSeason?: NextSeason | null;
+  /**
+   * Найновіший сезон, дата якого вже була відома (0 — жодного). Новіший номер означає,
+   * що дату щойно оголосили. undefined — запис зі старої версії, ще не звірений.
+   */
+  announcedSeason?: number;
   /** Попередня дата, якщо реліз перенесли під час останньої синхронізації. */
   previousReleaseDate: IsoDate | null;
   addedAt: number;
@@ -42,19 +59,60 @@ export interface ReleaseChange {
   title: string;
   previous: ReleaseInfo | null;
   next: ReleaseInfo | null;
+  /** Новий сезон, дата якого щойно стала відомою. */
+  announcedSeason: NextSeason | null;
 }
 
 interface WatchlistState {
   items: Record<WatchlistKey, WatchlistItem>;
   hydrated: boolean;
 
-  add: (details: MediaDetails) => WatchlistItem;
+  add: (details: MediaDetails, releaseType?: TrackedReleaseType) => WatchlistItem;
   remove: (key: WatchlistKey) => WatchlistItem | undefined;
   /** Оновлює дані з TMDB; повертає зміну, якщо дата/тип релізу інші. */
   applyDetails: (details: MediaDetails) => ReleaseChange | null;
+  /** Перемикає фільм між кінопрокатом і цифровим релізом. */
+  setReleaseType: (details: MediaDetails, releaseType: TrackedReleaseType) => void;
   patch: (key: WatchlistKey, patch: Partial<Pick<WatchlistItem, 'reminderDays' | 'notificationIds' | 'calendarEventId'>>) => void;
   /** Повна заміна (імпорт з бекапу, етап 5). */
   replaceAll: (items: WatchlistItem[]) => void;
+}
+
+/** Найновіший сезон, що ще не почався і вже має дату. */
+function datedSeason({ release, nextSeason }: Pick<MediaDetails, 'release' | 'nextSeason'>): NextSeason | null {
+  if (nextSeason?.date) return nextSeason;
+  if (release?.kind === 'new_season' && release.episode) {
+    return { number: release.episode.season, date: release.date };
+  }
+  return null;
+}
+
+function movieDates({ movieReleases }: MediaDetails) {
+  if (!movieReleases) return {};
+  return {
+    theatricalReleaseDate: movieReleases.theatrical?.date ?? null,
+    digitalReleaseDate: movieReleases.digital?.date ?? null,
+  };
+}
+
+/** Тип для записів без цього поля: лишаємо той реліз, дату якого вони вже показують. */
+export function inferReleaseType(release: ReleaseInfo | null): TrackedReleaseType {
+  return release?.kind.startsWith('digital') ? 'digital' : 'theatrical';
+}
+
+type StoredItem = Omit<WatchlistItem, 'trackedReleaseType'> & Partial<Pick<WatchlistItem, 'trackedReleaseType'>>;
+
+/**
+ * Доповнює записи, збережені до появи вибору релізу. Версію сховища навмисно не підвищуємо:
+ * попередня збірка застосунку не змогла б прочитати новішу і почала б із порожнього списку.
+ */
+function upgradeItems(items: Record<WatchlistKey, StoredItem>): Record<WatchlistKey, WatchlistItem> {
+  return Object.fromEntries(
+    Object.entries(items).map(([key, item]) => [
+      key,
+      { ...item, trackedReleaseType: item.trackedReleaseType ?? inferReleaseType(item.release) },
+    ]),
+  ) as Record<WatchlistKey, WatchlistItem>;
 }
 
 export function sameRelease(a: ReleaseInfo | null, b: ReleaseInfo | null): boolean {
@@ -73,7 +131,7 @@ export const useWatchlist = create<WatchlistState>()(
       items: {},
       hydrated: false,
 
-      add: (details) => {
+      add: (details, releaseType = defaultReleaseType(details)) => {
         const key = watchlistKey(details.mediaType, details.id);
         const existing = get().items[key];
         if (existing) return existing;
@@ -86,7 +144,11 @@ export const useWatchlist = create<WatchlistState>()(
           title: details.title,
           originalTitle: details.originalTitle,
           posterPath: details.posterPath,
-          release: details.release,
+          release: trackedRelease(details, releaseType),
+          trackedReleaseType: releaseType,
+          ...movieDates(details),
+          nextSeason: details.nextSeason ?? null,
+          announcedSeason: datedSeason(details)?.number ?? 0,
           previousReleaseDate: null,
           addedAt: now,
           lastSyncedAt: now,
@@ -113,29 +175,53 @@ export const useWatchlist = create<WatchlistState>()(
         const current = get().items[key];
         if (!current) return null;
 
-        const changed = !sameRelease(current.release, details.release);
+        const release = trackedRelease(details, current.trackedReleaseType);
+        const changed = !sameRelease(current.release, release);
         // Для серіалу перехід на наступну серію — не «перенесення», а нормальний хід подій.
         const postponed =
           changed &&
           current.release !== null &&
-          details.release !== null &&
-          details.release.date > current.release.date &&
-          details.release.kind === current.release.kind &&
-          details.release.episode?.episode === current.release.episode?.episode &&
-          details.release.episode?.season === current.release.episode?.season;
+          release !== null &&
+          release.date > current.release.date &&
+          release.kind === current.release.kind &&
+          release.episode?.episode === current.release.episode?.episode &&
+          release.episode?.season === current.release.episode?.season;
+
+        const season = datedSeason(details);
+        const known = current.announcedSeason;
+        const announcedSeason = season && known !== undefined && season.number > known ? season : null;
 
         const next: WatchlistItem = {
           ...current,
           title: details.title,
           originalTitle: details.originalTitle,
           posterPath: details.posterPath ?? current.posterPath,
-          release: details.release,
+          release,
+          ...movieDates(details),
+          nextSeason: details.nextSeason ?? null,
+          announcedSeason: Math.max(known ?? 0, season?.number ?? 0),
           previousReleaseDate: changed ? (postponed ? current.release!.date : null) : current.previousReleaseDate,
           lastSyncedAt: Date.now(),
         };
         set((state) => ({ items: { ...state.items, [key]: next } }));
 
-        return changed ? { key, title: next.title, previous: current.release, next: details.release } : null;
+        return changed || announcedSeason
+          ? { key, title: next.title, previous: current.release, next: release, announcedSeason }
+          : null;
+      },
+
+      setReleaseType: (details, releaseType) => {
+        const key = watchlistKey(details.mediaType, details.id);
+        const current = get().items[key];
+        if (!current) return;
+        const next: WatchlistItem = {
+          ...current,
+          trackedReleaseType: releaseType,
+          release: trackedRelease(details, releaseType),
+          ...movieDates(details),
+          previousReleaseDate: null, // «перенесено» стосувалося іншого релізу
+        };
+        set((state) => ({ items: { ...state.items, [key]: next } }));
       },
 
       patch: (key, patch) => {
@@ -153,6 +239,10 @@ export const useWatchlist = create<WatchlistState>()(
       version: WATCHLIST_STORAGE_VERSION,
       storage: createJSONStorage(() => AsyncStorage),
       partialize: (state) => ({ items: state.items }),
+      merge: (persisted, current) => {
+        const stored = persisted as { items?: Record<WatchlistKey, StoredItem> } | undefined;
+        return { ...current, items: upgradeItems(stored?.items ?? {}) };
+      },
       onRehydrateStorage: () => () => {
         useWatchlist.setState({ hydrated: true });
       },

@@ -1,8 +1,8 @@
-import type { MediaDetails } from '@/api/types';
-import { useWatchlist, type ReleaseChange, type WatchlistItem, type WatchlistKey } from '@/store/watchlist';
+import type { MediaDetails, TrackedReleaseType } from '@/api/types';
+import { useWatchlist, watchlistKey, type ReleaseChange, type WatchlistKey } from '@/store/watchlist';
 
 import { moveReleaseEvent } from './calendar';
-import { cancelReminders, rescheduleReminders, type PermissionResult } from './notifications';
+import { cancelReminders, notifySeasonDate, rescheduleReminders, type PermissionResult } from './notifications';
 import { onReleasesChanged } from './releaseSync';
 
 /**
@@ -10,15 +10,50 @@ import { onReleasesChanged } from './releaseSync';
  * Екрани викликають тільки ці функції, а не сервіси напряму.
  */
 
-async function applyReminders(item: WatchlistItem, askPermission: boolean): Promise<PermissionResult | null> {
-  const { ids, permission } = await rescheduleReminders(item, { askPermission });
-  useWatchlist.getState().patch(item.key, { notificationIds: ids });
-  return permission;
+const reminderQueues = new Map<WatchlistKey, Promise<PermissionResult | null>>();
+
+/**
+ * Планування одного тайтла йде строго по черзі: інакше швидке перемикання або синхронізація
+ * паралельно запланували б два набори нагадувань, і один із них уже не можна було б скасувати.
+ */
+function applyReminders(key: WatchlistKey, askPermission: boolean): Promise<PermissionResult | null> {
+  const run = async () => {
+    const item = useWatchlist.getState().items[key];
+    if (!item) return null;
+    const { ids, permission } = await rescheduleReminders(item, { askPermission });
+    if (key in useWatchlist.getState().items) useWatchlist.getState().patch(key, { notificationIds: ids });
+    else await cancelReminders(ids); // тайтл прибрали, поки планували
+    return permission;
+  };
+  const next = (reminderQueues.get(key) ?? Promise.resolve(null)).then(run, run);
+  reminderQueues.set(key, next);
+  return next;
 }
 
-export async function trackTitle(details: MediaDetails): Promise<PermissionResult | null> {
-  const item = useWatchlist.getState().add(details);
-  return applyReminders(item, true);
+async function moveCalendarEvent(key: WatchlistKey): Promise<void> {
+  const item = useWatchlist.getState().items[key];
+  if (!item?.calendarEventId) return;
+  const stillExists = await moveReleaseEvent(item.calendarEventId, item.title, item.release).catch(() => true);
+  if (!stillExists) setCalendarEvent(key, null);
+}
+
+export async function trackTitle(
+  details: MediaDetails,
+  releaseType?: TrackedReleaseType,
+): Promise<PermissionResult | null> {
+  const item = useWatchlist.getState().add(details, releaseType);
+  return applyReminders(item.key, true);
+}
+
+/** Кіно ↔ цифра: нова дата в сторі, нагадуваннях і події календаря. */
+export async function changeReleaseType(
+  details: MediaDetails,
+  releaseType: TrackedReleaseType,
+): Promise<PermissionResult | null> {
+  const key = watchlistKey(details.mediaType, details.id);
+  useWatchlist.getState().setReleaseType(details, releaseType);
+  const [permission] = await Promise.all([applyReminders(key, true), moveCalendarEvent(key)]);
+  return permission;
 }
 
 /** Подію в календарі не видаляємо: це вже дані користувача в його календарі. */
@@ -29,8 +64,7 @@ export async function untrackTitle(key: WatchlistKey): Promise<void> {
 
 export async function setReminderDays(key: WatchlistKey, reminderDays: number[]): Promise<PermissionResult | null> {
   useWatchlist.getState().patch(key, { reminderDays });
-  const item = useWatchlist.getState().items[key];
-  return item ? applyReminders(item, true) : null;
+  return applyReminders(key, true);
 }
 
 export function setCalendarEvent(key: WatchlistKey, calendarEventId: string | null) {
@@ -47,12 +81,9 @@ async function handleReleaseChange(change: ReleaseChange) {
   const item = useWatchlist.getState().items[change.key];
   if (!item) return;
 
-  await applyReminders(item, false);
-
-  if (item.calendarEventId) {
-    const stillExists = await moveReleaseEvent(item.calendarEventId, item.title, item.release).catch(() => true);
-    if (!stillExists) setCalendarEvent(item.key, null);
-  }
+  if (change.announcedSeason) await notifySeasonDate(item, change.announcedSeason);
+  await applyReminders(item.key, false);
+  await moveCalendarEvent(item.key);
 }
 
 export async function handleReleaseChanges(changes: ReleaseChange[]): Promise<void> {
@@ -74,7 +105,7 @@ export async function reconcileAllReminders(): Promise<void> {
   const items = Object.values(useWatchlist.getState().items);
   for (const item of items) {
     try {
-      await applyReminders(item, false);
+      await applyReminders(item.key, false);
     } catch (error) {
       if (__DEV__) console.warn(`[tracking] reconcile ${item.key}:`, error);
     }
@@ -87,5 +118,5 @@ let subscribed = false;
 export function startTrackingSync() {
   if (subscribed) return;
   subscribed = true;
-  onReleasesChanged((changes) => void handleReleaseChanges(changes));
+  onReleasesChanged(handleReleaseChanges);
 }

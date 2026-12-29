@@ -5,7 +5,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSearchMedia, useUpcoming } from '@/api/queries';
 import type { SearchFilter } from '@/api/tmdb';
 import type { MediaSummary, MediaType } from '@/api/types';
-import { MEDIA_CARD_HEIGHT, MediaCard } from '@/components/MediaCard';
+import { MediaCard } from '@/components/MediaCard';
 import { SegmentedControl, type Segment } from '@/components/SegmentedControl';
 import { StateView } from '@/components/StateView';
 import { useDebouncedValue } from '@/hooks/useDebouncedValue';
@@ -26,11 +26,6 @@ const MIN_QUERY_LENGTH = 2;
 
 const keyExtractor = (item: MediaSummary) => `${item.mediaType}:${item.id}`;
 const renderItem = ({ item }: { item: MediaSummary }) => <MediaCard item={item} />;
-const getItemLayout = (_: unknown, index: number) => ({
-  length: MEDIA_CARD_HEIGHT,
-  offset: MEDIA_CARD_HEIGHT * index,
-  index,
-});
 
 export default function SearchScreen() {
   const [input, setInput] = useState('');
@@ -46,9 +41,12 @@ export default function SearchScreen() {
 
   const items = active.data?.items ?? [];
 
+  // Стрічка «Скоро вийде» завантажується цілком, посторінково — лише пошук.
+  const { hasNextPage, isFetchingNextPage, isError: searchFailed, fetchNextPage } = search;
+  const loadingMore = isSearching && isFetchingNextPage;
   const onEndReached = useCallback(() => {
-    if (active.hasNextPage && !active.isFetchingNextPage && !active.isError) void active.fetchNextPage();
-  }, [active]);
+    if (isSearching && hasNextPage && !isFetchingNextPage && !searchFailed) void fetchNextPage();
+  }, [isSearching, hasNextPage, isFetchingNextPage, searchFailed, fetchNextPage]);
 
   const sectionTitle = isSearching
     ? `Результати${search.data ? ` · ${search.data.total}` : ''}`
@@ -100,7 +98,7 @@ export default function SearchScreen() {
         data={items}
         keyExtractor={keyExtractor}
         renderItem={renderItem}
-        getItemLayout={getItemLayout}
+        contentContainerStyle={styles.listContent}
         onEndReached={onEndReached}
         onEndReachedThreshold={0.6}
         keyboardDismissMode="on-drag"
@@ -110,11 +108,11 @@ export default function SearchScreen() {
         ListHeaderComponent={items.length > 0 ? <Text style={styles.sectionTitle}>{sectionTitle}</Text> : undefined}
         ListEmptyComponent={renderEmpty}
         ListFooterComponent={
-          active.isFetchingNextPage ? <ActivityIndicator style={styles.footer} color={colors.accent} /> : undefined
+          loadingMore ? <ActivityIndicator style={styles.footer} color={colors.accent} /> : undefined
         }
         refreshControl={
           <RefreshControl
-            refreshing={active.isRefetching && !active.isFetchingNextPage}
+            refreshing={active.isRefetching && !loadingMore}
             onRefresh={() => void active.refetch()}
             tintColor={colors.accent}
             colors={[colors.accent]}
@@ -148,6 +146,8 @@ const styles = StyleSheet.create({
     letterSpacing: 0.5,
     paddingHorizontal: spacing.lg,
     paddingTop: spacing.sm,
+    paddingBottom: spacing.md,
   },
+  listContent: { paddingBottom: spacing.xl },
   footer: { paddingVertical: spacing.xl },
 });

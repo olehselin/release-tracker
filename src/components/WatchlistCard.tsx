@@ -6,12 +6,13 @@ import { router } from 'expo-router';
 
 import { posterUrl } from '@/api/tmdb';
 import { formatDateUk } from '@/lib/date';
-import { describeRelease } from '@/lib/releaseLabel';
+import { describeNextSeason, describeRelease } from '@/lib/releaseLabel';
 import { untrackTitle } from '@/services/tracking';
 import type { WatchlistItem } from '@/store/watchlist';
 import { colors, radius, spacing } from '@/theme/colors';
 
 import { Countdown } from './Countdown';
+import { InfoLine } from './InfoLine';
 
 interface Props {
   item: WatchlistItem;
@@ -27,6 +28,7 @@ function confirmRemove(item: WatchlistItem) {
 function WatchlistCardComponent({ item }: Props) {
   const uri = posterUrl(item.posterPath, 'w185');
   const isTv = item.mediaType === 'tv';
+  const isDigital = item.trackedReleaseType === 'digital';
 
   return (
     <Pressable
@@ -51,9 +53,18 @@ function WatchlistCardComponent({ item }: Props) {
         <Text style={styles.title} numberOfLines={2}>
           {item.title}
         </Text>
+        {!isTv && (
+          <View style={[styles.typeBadge, isDigital ? styles.typeDigital : styles.typeTheatrical]}>
+            <Text style={styles.typeText}>{isDigital ? 'Digital' : 'Кіно'}</Text>
+          </View>
+        )}
         <Text style={styles.release} numberOfLines={2}>
           {describeRelease(item.release)}
         </Text>
+
+        {item.nextSeason && (
+          <InfoLine icon="sparkles" text={describeNextSeason(item.nextSeason)} color={colors.success} />
+        )}
 
         {item.previousReleaseDate && (
           <View style={styles.movedBadge}>
@@ -79,7 +90,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     gap: spacing.md,
     marginHorizontal: spacing.lg,
-    marginBottom: spacing.md,
+    marginBottom: spacing.lg,
     padding: spacing.md,
     backgroundColor: colors.surface,
     borderRadius: radius.lg,
@@ -90,6 +101,10 @@ const styles = StyleSheet.create({
   body: { flex: 1, gap: spacing.xs },
   title: { color: colors.text, fontSize: 16, fontWeight: '600' },
   release: { color: colors.textMuted, fontSize: 13 },
+  typeBadge: { alignSelf: 'flex-start', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 4 },
+  typeTheatrical: { backgroundColor: colors.accentMuted },
+  typeDigital: { backgroundColor: '#1D3A5F' },
+  typeText: { color: colors.text, fontSize: 11, fontWeight: '600' },
   movedBadge: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   movedText: { color: colors.warning, fontSize: 12, fontWeight: '500' },
   countdown: { marginTop: 'auto', paddingTop: spacing.sm },

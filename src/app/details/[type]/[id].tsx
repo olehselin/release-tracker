@@ -5,20 +5,28 @@ import { Ionicons } from '@expo/vector-icons';
 import { Stack, useLocalSearchParams } from 'expo-router';
 
 import { useMediaDetails } from '@/api/queries';
+import { defaultReleaseType, trackedRelease } from '@/api/release';
 import { backdropUrl, posterUrl } from '@/api/tmdb';
-import type { MediaDetails, MediaType } from '@/api/types';
+import type { MediaDetails, MediaType, MovieReleases, ReleaseInfo, TrackedReleaseType } from '@/api/types';
 import { ActionButton } from '@/components/ActionButton';
 import { Countdown } from '@/components/Countdown';
+import { InfoLine } from '@/components/InfoLine';
 import { ReminderPicker } from '@/components/ReminderPicker';
+import { SegmentedControl, type Segment } from '@/components/SegmentedControl';
 import { StateView } from '@/components/StateView';
 import { alertIfNotificationsBlocked, useWatchlistToggle } from '@/hooks/useWatchlistToggle';
 import { formatDateUk, todayIsoDate, yearOf } from '@/lib/date';
-import { describeRelease } from '@/lib/releaseLabel';
-import { addReleaseToCalendar, calendarEventExists, CalendarError, removeReleaseEvent } from '@/services/calendar';
+import { describeNextSeason, describeRelease, describeReleaseDate } from '@/lib/releaseLabel';
+import { addReleaseToCalendar, calendarEventExists, CalendarError, moveReleaseEvent, removeReleaseEvent } from '@/services/calendar';
 import { getNotificationPermission, type PermissionResult } from '@/services/notifications';
-import { refreshTrackedFromDetails, setCalendarEvent, setReminderDays } from '@/services/tracking';
+import { changeReleaseType, refreshTrackedFromDetails, setCalendarEvent, setReminderDays } from '@/services/tracking';
 import { useWatchlist, watchlistKey } from '@/store/watchlist';
 import { colors, radius, spacing } from '@/theme/colors';
+
+const RELEASE_TYPE_SEGMENTS: readonly Segment<TrackedReleaseType>[] = [
+  { value: 'theatrical', label: 'Кіно' },
+  { value: 'digital', label: 'Цифровий' },
+];
 
 export default function DetailsScreen() {
   const params = useLocalSearchParams<{ type: string; id: string }>();
@@ -57,8 +65,17 @@ function DetailsContent({ details }: { details: MediaDetails }) {
 
   const backdrop = backdropUrl(details.backdropPath, 'w780');
   const poster = posterUrl(details.posterPath, 'w342');
-  const release = details.release;
+  // Поки фільм не у списку, вибір живе на екрані й передається під час додавання.
+  const [draftType, setDraftType] = useState<TrackedReleaseType | null>(null);
+  const releaseType = tracked?.trackedReleaseType ?? draftType ?? defaultReleaseType(details);
+  const release = trackedRelease(details, releaseType);
   const isUpcoming = release !== null && release.date >= todayIsoDate();
+
+  const selectReleaseType = (type: TrackedReleaseType) => {
+    if (type === releaseType) return;
+    setDraftType(type);
+    if (tracked) void changeReleaseType(details, type).then(alertIfNotificationsBlocked);
+  };
 
   const meta = [
     details.mediaType === 'tv' ? 'Серіал' : 'Фільм',
@@ -87,7 +104,14 @@ function DetailsContent({ details }: { details: MediaDetails }) {
       </View>
 
       <Section>
-        <Text style={styles.releaseLabel}>{describeRelease(release)}</Text>
+        {details.movieReleases ? (
+          <MovieReleaseDates releases={details.movieReleases} selected={releaseType} onSelect={selectReleaseType} />
+        ) : (
+          <Text style={styles.releaseLabel}>{describeRelease(release)}</Text>
+        )}
+        {details.nextSeason && (
+          <InfoLine icon="sparkles" text={describeNextSeason(details.nextSeason)} color={colors.success} />
+        )}
         {tracked?.previousReleaseDate && (
           <Text style={styles.moved}>⚠ Прем’єру перенесли з {formatDateUk(tracked.previousReleaseDate)}</Text>
         )}
@@ -104,9 +128,9 @@ function DetailsContent({ details }: { details: MediaDetails }) {
           icon={isTracked ? 'bookmark' : 'bookmark-outline'}
           variant={isTracked ? 'active' : 'primary'}
           loading={pending}
-          onPress={() => void toggle()}
+          onPress={() => void toggle(releaseType)}
         />
-        <CalendarAction details={details} />
+        <CalendarAction details={details} release={release} />
       </View>
 
       {tracked && isUpcoming && <RemindersSection itemKey={key} selected={tracked.reminderDays} scheduled={tracked.notificationIds.length} />}
@@ -121,9 +145,44 @@ function DetailsContent({ details }: { details: MediaDetails }) {
   );
 }
 
+// ───────────── Дати фільму ─────────────
+
+interface MovieReleaseDatesProps {
+  releases: MovieReleases;
+  selected: TrackedReleaseType;
+  onSelect: (type: TrackedReleaseType) => void;
+}
+
+function MovieReleaseDates({ releases, selected, onSelect }: MovieReleaseDatesProps) {
+  return (
+    <>
+      <View style={styles.dates}>
+        <ReleaseDateRow icon="film-outline" label="У кіно" release={releases.theatrical} />
+        <ReleaseDateRow icon="tv-outline" label="Цифровий реліз" release={releases.digital} />
+      </View>
+      <View style={styles.releaseType}>
+        <Text style={styles.releaseTypeLabel}>Відстежувати:</Text>
+        <View style={styles.releaseTypeControl}>
+          <SegmentedControl segments={RELEASE_TYPE_SEGMENTS} value={selected} onChange={onSelect} />
+        </View>
+      </View>
+    </>
+  );
+}
+
+function ReleaseDateRow({ icon, label, release }: { icon: 'film-outline' | 'tv-outline'; label: string; release: ReleaseInfo | null }) {
+  return (
+    <View style={styles.dateRow}>
+      <Ionicons name={icon} size={16} color={colors.textMuted} />
+      <Text style={styles.dateLabel}>{label}</Text>
+      <Text style={[styles.dateValue, !release && styles.dateUnknown]}>{describeReleaseDate(release)}</Text>
+    </View>
+  );
+}
+
 // ───────────── Календар ─────────────
 
-function CalendarAction({ details }: { details: MediaDetails }) {
+function CalendarAction({ details, release }: { details: MediaDetails; release: ReleaseInfo | null }) {
   const key = watchlistKey(details.mediaType, details.id);
   const trackedEventId = useWatchlist((state) => state.items[key]?.calendarEventId ?? null);
   const isTracked = useWatchlist((state) => key in state.items);
@@ -141,10 +200,15 @@ function CalendarAction({ details }: { details: MediaDetails }) {
     });
   }, [trackedEventId, key]);
 
+  // Для тайтлів зі списку подію переносить changeReleaseType, для решти — цей ефект.
+  useEffect(() => {
+    if (localEventId && !isTracked) void moveReleaseEvent(localEventId, details.title, release).catch(() => undefined);
+  }, [localEventId, isTracked, details.title, release]);
+
   const add = async () => {
     setBusy(true);
     try {
-      const result = await addReleaseToCalendar(details.title, details.release);
+      const result = await addReleaseToCalendar(details.title, release);
       if (key in useWatchlist.getState().items) setCalendarEvent(key, result.eventId);
       else setLocalEventId(result.eventId);
       Alert.alert('Додано в календар', `Подія створена в календарі «${result.calendarTitle}».`);
@@ -192,9 +256,9 @@ function CalendarAction({ details }: { details: MediaDetails }) {
 
   return (
     <ActionButton
-      label={details.release ? 'Додати в календар' : 'Дата ще невідома'}
+      label={release ? 'Додати в календар' : 'Дата ще невідома'}
       icon="calendar-outline"
-      disabled={!details.release}
+      disabled={!release}
       loading={busy}
       onPress={() => void add()}
     />
@@ -285,6 +349,14 @@ const styles = StyleSheet.create({
   section: { marginHorizontal: spacing.lg, marginTop: spacing.xl, gap: spacing.md },
   sectionTitle: { color: colors.text, fontSize: 17, fontWeight: '700' },
   releaseLabel: { color: colors.text, fontSize: 15, fontWeight: '600' },
+  dates: { gap: spacing.sm },
+  dateRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  dateLabel: { color: colors.textMuted, fontSize: 14 },
+  dateValue: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '600', textAlign: 'right' },
+  dateUnknown: { color: colors.textMuted, fontWeight: '400' },
+  releaseType: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  releaseTypeLabel: { color: colors.text, fontSize: 14 },
+  releaseTypeControl: { flex: 1 },
   moved: { color: colors.warning, fontSize: 13 },
   countdown: { alignItems: 'center' },
   actions: { marginHorizontal: spacing.lg, marginTop: spacing.xl, gap: spacing.sm },

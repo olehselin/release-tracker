@@ -7,13 +7,14 @@ import { router } from 'expo-router';
 import { posterUrl } from '@/api/tmdb';
 import type { MediaSummary } from '@/api/types';
 import { formatDateUk } from '@/lib/date';
+import { describeNextSeason, releaseTitle } from '@/lib/releaseLabel';
 import { colors, radius, spacing } from '@/theme/colors';
 
+import { InfoLine } from './InfoLine';
 import { TrackButton } from './TrackButton';
 
-export const POSTER_WIDTH = 72;
+const POSTER_WIDTH = 72;
 const POSTER_HEIGHT = 108;
-export const MEDIA_CARD_HEIGHT = POSTER_HEIGHT + spacing.md * 2;
 
 interface Props {
   item: MediaSummary;
@@ -22,6 +23,7 @@ interface Props {
 function MediaCardComponent({ item }: Props) {
   const uri = posterUrl(item.posterPath, 'w185');
   const isTv = item.mediaType === 'tv';
+  const { release, nextSeason } = item;
 
   const openDetails = () =>
     router.push({ pathname: '/details/[type]/[id]', params: { type: item.mediaType, id: String(item.id) } });
@@ -54,9 +56,19 @@ function MediaCardComponent({ item }: Props) {
             <Text style={styles.badgeText}>{isTv ? 'Серіал' : 'Фільм'}</Text>
           </View>
           <Text style={styles.meta} numberOfLines={1}>
-            {item.date ? formatDateUk(item.date) : (item.dateHint ?? 'Дата невідома')}
+            {item.date ? formatDateUk(item.date) : 'Дата невідома'}
           </Text>
         </View>
+
+        {release?.kind === 'rerelease_ua' && <InfoLine icon="repeat" text="Повторний показ" color={colors.warning} />}
+        {isTv && release && (
+          <InfoLine
+            icon={release.kind === 'next_episode' ? 'play-circle-outline' : 'sparkles'}
+            text={releaseTitle(release)}
+            color={release.kind === 'next_episode' ? colors.text : colors.success}
+          />
+        )}
+        {nextSeason && <InfoLine icon="sparkles" text={describeNextSeason(nextSeason)} color={colors.success} />}
 
         {item.overview ? (
           <Text style={styles.overview} numberOfLines={3}>
@@ -73,14 +85,17 @@ function MediaCardComponent({ item }: Props) {
 export const MediaCard = memo(MediaCardComponent);
 
 const styles = StyleSheet.create({
+  // Без фіксованої висоти: картка росте разом із текстом (довга назва, великий шрифт у системі)
   card: {
     flexDirection: 'row',
-    height: MEDIA_CARD_HEIGHT,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
     gap: spacing.md,
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.lg,
+    padding: spacing.md,
+    backgroundColor: colors.surface,
+    borderRadius: radius.lg,
   },
-  pressed: { backgroundColor: colors.surface },
+  pressed: { backgroundColor: colors.surfaceElevated },
   poster: {
     width: POSTER_WIDTH,
     height: POSTER_HEIGHT,

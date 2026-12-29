@@ -1,6 +1,6 @@
 import { keepPreviousData, useInfiniteQuery, useQuery } from '@tanstack/react-query';
 
-import { getMediaDetails, getUpcoming, searchMedia, type SearchFilter, type UpcomingPageParam } from './tmdb';
+import { getMediaDetails, getUpcoming, searchMedia, type SearchFilter } from './tmdb';
 import type { MediaSummary, MediaType } from './types';
 
 export const queryKeys = {
@@ -41,16 +41,9 @@ export function useSearchMedia(query: string, filter: SearchFilter) {
 }
 
 export function useUpcoming(mediaType: MediaType) {
-  return useInfiniteQuery({
+  return useQuery({
     queryKey: queryKeys.upcoming(mediaType),
-    queryFn: ({ pageParam, signal }) => getUpcoming(mediaType, pageParam, signal),
-    initialPageParam: { page: 1, regional: true } as UpcomingPageParam,
-    getNextPageParam: (last): UpcomingPageParam | undefined =>
-      last.page < Math.min(last.totalPages, MAX_PAGES) ? { page: last.page + 1, regional: last.regional } : undefined,
-    select: (data) => ({
-      items: dedupe(data.pages),
-      regional: data.pages[0]?.regional ?? false,
-    }),
+    queryFn: ({ signal }) => getUpcoming(mediaType, signal),
   });
 }
 

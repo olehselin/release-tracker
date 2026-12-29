@@ -3,6 +3,7 @@ import * as Notifications from 'expo-notifications';
 import { router } from 'expo-router';
 
 import { isReleaseNotificationData } from '@/services/notifications';
+import { Platform } from 'react-native';
 
 function openFromResponse(response: Notifications.NotificationResponse | null) {
   const data = response?.notification.request.content.data;
@@ -13,6 +14,8 @@ function openFromResponse(response: Notifications.NotificationResponse | null) {
 /** Тап по сповіщенню відкриває екран деталей — і з фону, і з холодного старту. */
 export function useNotificationNavigation() {
   useEffect(() => {
+if (Platform.OS === 'web') return;
+
     openFromResponse(Notifications.getLastNotificationResponse());
     const sub = Notifications.addNotificationResponseReceivedListener(openFromResponse);
     return () => sub.remove();

@@ -1,9 +1,13 @@
 import { useSyncExternalStore } from 'react';
 import { AppState, type NativeEventSubscription } from 'react-native';
 
+import type { IsoDate } from '@/api/types';
+
+import { todayIsoDate } from './date';
+
 /**
  * Один спільний «годинник» на весь застосунок замість setInterval у кожній картці.
- * Тікає рівно на межі хвилини (таймер показує Дні : Години : Хвилини) і одразу
+ * Тікає на межі кожної секунди (таймер показує Дні : Години : Хвилини : Секунди) і одразу
  * при поверненні застосунку з фону — JS-таймери в бекграунді на Android заморожуються.
  */
 let now = Date.now();
@@ -16,17 +20,17 @@ function emit() {
   listeners.forEach((listener) => listener());
 }
 
-function scheduleNextMinute() {
-  const delay = 60_000 - (Date.now() % 60_000) + 20;
+function scheduleNextSecond() {
+  const delay = 1000 - (Date.now() % 1000) + 5;
   timer = setTimeout(() => {
     emit();
-    scheduleNextMinute();
+    scheduleNextSecond();
   }, delay);
 }
 
 function start() {
   emit();
-  scheduleNextMinute();
+  scheduleNextSecond();
   appStateSub = AppState.addEventListener('change', (state) => {
     if (state === 'active') emit();
   });
@@ -50,7 +54,14 @@ function subscribe(listener: () => void) {
 
 const getSnapshot = () => now;
 
-/** Поточний час у мс, оновлюється щохвилини. */
+/** Поточний час у мс, оновлюється щосекунди. */
 export function useNow(): number {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+const getToday = () => todayIsoDate(new Date(now));
+
+/** Сьогоднішня дата. На відміну від useNow, перемальовує компонент лише опівночі. */
+export function useToday(): IsoDate {
+  return useSyncExternalStore(subscribe, getToday, getToday);
 }

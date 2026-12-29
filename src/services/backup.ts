@@ -3,9 +3,9 @@ import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
 import { RELEASE_KIND_LABEL } from '@/api/release';
-import type { ReleaseInfo, ReleaseKind } from '@/api/types';
+import type { IsoDate, ReleaseInfo, ReleaseKind } from '@/api/types';
 import { todayIsoDate, toIsoDate } from '@/lib/date';
-import { DEFAULT_REMINDER_DAYS, useWatchlist, watchlistKey, type WatchlistItem } from '@/store/watchlist';
+import { DEFAULT_REMINDER_DAYS, useWatchlist, inferReleaseType, watchlistKey, type WatchlistItem } from '@/store/watchlist';
 
 import { cancelReminders } from './notifications';
 import { syncReleases } from './releaseSync';
@@ -63,6 +63,12 @@ function parseRelease(value: unknown): ReleaseInfo | null {
   return release;
 }
 
+/** undefined — поля немає у файлі (старий бекап або серіал). */
+function parseOptionalDate(value: unknown): IsoDate | null | undefined {
+  if (value === null) return null;
+  return typeof value === 'string' ? toIsoDate(value) : undefined;
+}
+
 function parseItem(value: unknown): WatchlistItem | null {
   if (!isRecord(value)) return null;
   const { id, mediaType, title } = value;
@@ -74,6 +80,9 @@ function parseItem(value: unknown): WatchlistItem | null {
     ? [...new Set(value.reminderDays.filter((d): d is number => Number.isInteger(d) && d >= 0 && d <= 365))]
     : [...DEFAULT_REMINDER_DAYS];
 
+  const release = parseRelease(value.release);
+  const type = value.trackedReleaseType;
+
   return {
     key: watchlistKey(mediaType, id),
     id,
@@ -81,7 +90,12 @@ function parseItem(value: unknown): WatchlistItem | null {
     title,
     originalTitle: typeof value.originalTitle === 'string' ? value.originalTitle : title,
     posterPath: typeof value.posterPath === 'string' ? value.posterPath : null,
-    release: parseRelease(value.release),
+    release,
+    trackedReleaseType: type === 'theatrical' || type === 'digital' ? type : inferReleaseType(release),
+    theatricalReleaseDate: parseOptionalDate(value.theatricalReleaseDate),
+    digitalReleaseDate: parseOptionalDate(value.digitalReleaseDate),
+    announcedSeason:
+      typeof value.announcedSeason === 'number' && value.announcedSeason >= 0 ? value.announcedSeason : undefined,
     previousReleaseDate: typeof value.previousReleaseDate === 'string' ? toIsoDate(value.previousReleaseDate) : null,
     addedAt: typeof value.addedAt === 'number' ? value.addedAt : Date.now(),
     lastSyncedAt: 0, // одразу перевірити дати в TMDB

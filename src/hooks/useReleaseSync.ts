@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { AppState } from 'react-native';
 
+import { registerBackgroundSync } from '@/services/backgroundSync';
 import { ensureNotificationChannel } from '@/services/notifications';
 import { syncReleases } from '@/services/releaseSync';
 import { reconcileAllReminders, startTrackingSync } from '@/services/tracking';
@@ -20,6 +21,7 @@ export function useReleaseSync() {
 
     startTrackingSync();
     startWidgetSync();
+    void registerBackgroundSync();
     void ensureNotificationChannel()
       .then(reconcileAllReminders)
       .then(() => syncReleases());

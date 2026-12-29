@@ -79,6 +79,12 @@ export interface TmdbEpisodeToAir {
   name: string;
 }
 
+export interface TmdbSeason {
+  season_number: number; // 0 — спецвипуски
+  air_date: string | null;
+  episode_count: number;
+}
+
 export interface TmdbTvDetails extends TmdbTvListItem {
   status: string; // "Returning Series" | "Ended" | "Canceled" | "In Production" | "Planned" ...
   in_production: boolean;
@@ -87,12 +93,20 @@ export interface TmdbTvDetails extends TmdbTvListItem {
   number_of_seasons: number;
   next_episode_to_air: TmdbEpisodeToAir | null;
   last_episode_to_air: TmdbEpisodeToAir | null;
+  seasons?: TmdbSeason[];
 }
 
 // ───────────── Доменні моделі застосунку ─────────────
 
 /** Дата без часу у форматі "YYYY-MM-DD" (локальний календарний день). */
 export type IsoDate = string;
+
+/** Анонсований сезон після того, що виходить зараз. */
+export interface NextSeason {
+  number: number;
+  /** null — сезон анонсовано, але дати ще немає. */
+  date: IsoDate | null;
+}
 
 export interface MediaSummary {
   id: number;
@@ -102,10 +116,11 @@ export interface MediaSummary {
   overview: string;
   posterPath: string | null;
   backdropPath: string | null;
-  /** Світова дата з TMDB-списку; точна дата для UA рахується в деталях. */
+  /** Дата для показу: у стрічці «Скоро вийде» — найближчий реліз, у пошуку — дата з TMDB-списку. */
   date: IsoDate | null;
-  /** Підказка замість дати, коли точна регіональна дата ще невідома у списку. */
-  dateHint?: string;
+  /** Подробиці найближчого релізу — лише у стрічці «Скоро вийде». */
+  release?: ReleaseInfo;
+  nextSeason?: NextSeason | null;
   voteAverage: number;
 }
 
@@ -113,6 +128,9 @@ export type ReleaseKind =
   | 'theatrical_ua'
   | 'digital_ua'
   | 'premiere_ua'
+  | 'rerelease_ua'
+  | 'theatrical_us'
+  | 'digital_us'
   | 'theatrical_world'
   | 'digital_world'
   | 'primary'
@@ -127,11 +145,19 @@ export interface ReleaseInfo {
   episode?: { season: number; episode: number; name: string };
 }
 
-export interface MediaDetails extends MediaSummary {
+/** Який реліз фільму відстежує користувач. */
+export type TrackedReleaseType = 'theatrical' | 'digital';
+
+/** Обидва релізи фільму; null — дату ще не оголошено. */
+export type MovieReleases = Record<TrackedReleaseType, ReleaseInfo | null>;
+
+export interface MediaDetails extends Omit<MediaSummary, 'release'> {
   tagline: string;
   genres: string[];
   status: string;
   runtime: number | null;
   /** Найближча релевантна прем'єра; null — дата невідома / вже вийшло і продовження не анонсовано. */
   release: ReleaseInfo | null;
+  /** Лише для фільмів: кіно й цифра окремо, щоб користувач обрав, що відстежувати. */
+  movieReleases?: MovieReleases;
 }

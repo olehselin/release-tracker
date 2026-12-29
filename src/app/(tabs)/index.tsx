@@ -4,8 +4,7 @@ import { useShallow } from 'zustand/react/shallow';
 
 import { StateView } from '@/components/StateView';
 import { WatchlistCard } from '@/components/WatchlistCard';
-import { useNow } from '@/lib/clock';
-import { todayIsoDate } from '@/lib/date';
+import { useToday } from '@/lib/clock';
 import { syncReleases } from '@/services/releaseSync';
 import { groupWatchlist, useWatchlist, type WatchlistItem } from '@/store/watchlist';
 import { colors, spacing } from '@/theme/colors';
@@ -18,8 +17,7 @@ interface Section {
 
 export default function WatchlistScreen() {
   const { items, hydrated } = useWatchlist(useShallow((state) => ({ items: state.items, hydrated: state.hydrated })));
-  const now = useNow();
-  const today = todayIsoDate(new Date(now)); // перегрупування опівночі
+  const today = useToday(); // перегрупування опівночі
   const [refreshing, setRefreshing] = useState(false);
 
   const sections = useMemo<Section[]>(() => {

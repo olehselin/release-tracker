@@ -1,8 +1,10 @@
 import { env } from '@/config/env';
 import { todayIsoDate, toIsoDate } from '@/lib/date';
+import { runPool } from '@/lib/pool';
 
-import { RELEASE_REGION, resolveMovieRelease, resolveTvRelease } from './release';
+import { RELEASE_REGION, resolveMovieRelease, resolveMovieReleases, resolveNextSeason, resolveTvRelease } from './release';
 import type {
+  IsoDate,
   MediaDetails,
   MediaSummary,
   MediaType,
@@ -10,6 +12,7 @@ import type {
   TmdbMovieListItem,
   TmdbMultiItem,
   TmdbPage,
+  TmdbReleaseDatesResponse,
   TmdbTvDetails,
   TmdbTvListItem,
 } from './types';
@@ -173,15 +176,17 @@ export function searchMedia(
 
 // ───────────── «Скоро вийде» ─────────────
 
-export interface UpcomingPageParam {
-  page: number;
-  /** Чи фільтрувати фільми за датою релізу в Україні (false — якщо для UA порожньо). */
+export interface UpcomingFeed {
+  /** Відсортовано від найближчої прем'єри до найдальшої. */
+  items: MediaSummary[];
+  /** true — дати для України, false — світові (для UA в TMDB порожньо). */
   regional: boolean;
 }
 
-export interface UpcomingPage extends MediaPage {
-  regional: boolean;
-}
+/** Скільки сторінок (по 20) збираємо, перш ніж сортувати за датою. */
+const MOVIE_PAGES = 10;
+const TV_PAGES = 3;
+const REQUEST_CONCURRENCY = 8;
 
 function addDays(date: Date, days: number): Date {
   const copy = new Date(date);
@@ -228,35 +233,80 @@ async function discoverTv(page: number, language: string, signal?: AbortSignal) 
   return toMediaPage(raw, (t) => [fromTv(t)]);
 }
 
-export async function getUpcoming(
-  mediaType: MediaType,
-  { page, regional }: UpcomingPageParam,
-  signal?: AbortSignal,
-): Promise<UpcomingPage> {
-  if (mediaType === 'tv') {
-    const result = await withOverviewFallback((language) => discoverTv(page, language, signal));
-    return { ...result, regional: false };
-  }
+/** TMDB віддає сторінки за популярністю, тому для хронології спершу збираємо їх усі. */
+async function collectPages(load: (page: number) => Promise<MediaPage>, maxPages: number): Promise<MediaSummary[]> {
+  const first = await load(1);
+  const pageCount = Math.min(first.totalPages, maxPages);
+  const rest = await Promise.all(Array.from({ length: Math.max(0, pageCount - 1) }, (_, i) => load(i + 2)));
 
-  const result = await withOverviewFallback((language) => discoverMovies(page, regional, language, signal));
-  if (regional && page === 1 && result.totalResults === 0) {
-    const global = await withOverviewFallback((language) => discoverMovies(1, false, language, signal));
-    return { ...global, regional: false };
-  }
-  if (!regional) return { ...result, regional };
+  // Той самий тайтл може трапитися на двох сторінках
+  return [...new Map([first, ...rest].flatMap((p) => p.items).map((item) => [item.id, item])).values()];
+}
 
-  // У списку TMDB release_date — світова дата. Фільм потрапив сюди через майбутній
-  // реліз в Україні, тож минулу світову дату не показуємо як дату прем'єри.
+function upcomingByDate(items: MediaSummary[], today: IsoDate): MediaSummary[] {
+  return items
+    .filter((item): item is MediaSummary & { date: IsoDate } => item.date !== null && item.date >= today)
+    .sort((a, b) => a.date.localeCompare(b.date) || a.title.localeCompare(b.title, 'uk'));
+}
+
+/** У списку TMDB є лише дата першої серії шоу, тож дату наступної беремо з деталей. */
+async function withNextEpisode(shows: MediaSummary[], signal?: AbortSignal): Promise<MediaSummary[]> {
+  const result: MediaSummary[] = [];
+  let lastError: unknown = null;
+
+  await runPool(shows, REQUEST_CONCURRENCY, async (show) => {
+    try {
+      const details = await tmdbFetch<TmdbTvDetails>(`/tv/${show.id}`, { language: PRIMARY_LANGUAGE }, signal);
+      const release = resolveTvRelease(details);
+      if (release) {
+        result.push({ ...show, date: release.date, release, nextSeason: resolveNextSeason(details, release) });
+      }
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      lastError = error; // один збій не має ховати всю стрічку
+    }
+  });
+
+  if (result.length === 0 && lastError) throw lastError;
+  return result;
+}
+
+/** Уточнює дату в Україні й відрізняє прем'єру від повторного показу. */
+async function withUaRelease(movies: MediaSummary[], signal?: AbortSignal): Promise<MediaSummary[]> {
+  const result: MediaSummary[] = [];
+  await runPool(movies, REQUEST_CONCURRENCY, async (movie) => {
+    try {
+      const releaseDates = await tmdbFetch<TmdbReleaseDatesResponse>(`/movie/${movie.id}/release_dates`, {}, signal);
+      const release = resolveMovieRelease({ release_date: movie.date ?? '', release_dates: releaseDates });
+      result.push(release ? { ...movie, date: release.date, release } : movie);
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      result.push(movie); // лишаємо дату зі списку
+    }
+  });
+  return result;
+}
+
+export async function getUpcoming(mediaType: MediaType, signal?: AbortSignal): Promise<UpcomingFeed> {
   const today = todayIsoDate();
-  return {
-    ...result,
-    regional,
-    items: result.items.map((item) =>
-      item.date && item.date < today
-        ? { ...item, date: null, dateHint: 'Вже у світі · скоро в Україні' }
-        : item,
-    ),
-  };
+
+  if (mediaType === 'tv') {
+    const shows = await collectPages(
+      (page) => withOverviewFallback((language) => discoverTv(page, language, signal)),
+      TV_PAGES,
+    );
+    return { items: upcomingByDate(await withNextEpisode(shows, signal), today), regional: false };
+  }
+
+  const loadMovies = (regional: boolean) =>
+    collectPages(
+      (page) => withOverviewFallback((language) => discoverMovies(page, regional, language, signal)),
+      MOVIE_PAGES,
+    );
+
+  const local = upcomingByDate(await withUaRelease(await loadMovies(true), signal), today);
+  if (local.length > 0) return { items: local, regional: true };
+  return { items: upcomingByDate(await loadMovies(false), today), regional: false };
 }
 
 // ───────────── Деталі ─────────────
@@ -277,6 +327,7 @@ export async function getMediaDetails(mediaType: MediaType, id: number, signal?:
       status: movie.status,
       runtime: movie.runtime,
       release: resolveMovieRelease(movie),
+      movieReleases: resolveMovieReleases(movie),
     };
   }
 
@@ -285,6 +336,7 @@ export async function getMediaDetails(mediaType: MediaType, id: number, signal?:
     ? null
     : await tmdbFetch<TmdbTvDetails>(`/tv/${id}`, { language: FALLBACK_LANGUAGE }, signal).catch(() => null);
 
+  const release = resolveTvRelease(show);
   return {
     ...fromTv(show),
     overview: show.overview.trim() || fallback?.overview || '',
@@ -292,7 +344,8 @@ export async function getMediaDetails(mediaType: MediaType, id: number, signal?:
     genres: show.genres.map((g) => g.name),
     status: show.status,
     runtime: null,
-    release: resolveTvRelease(show),
+    release,
+    nextSeason: resolveNextSeason(show, release),
   };
 }
 

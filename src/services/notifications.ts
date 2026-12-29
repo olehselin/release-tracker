@@ -1,10 +1,10 @@
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 
-import type { MediaType } from '@/api/types';
+import type { MediaType, NextSeason } from '@/api/types';
 import { parseIsoDate } from '@/lib/date';
 import { pluralUk } from '@/lib/countdown';
-import { describeRelease } from '@/lib/releaseLabel';
+import { describeNextSeason, describeRelease } from '@/lib/releaseLabel';
 import type { WatchlistItem } from '@/store/watchlist';
 
 /** Має збігатися з `defaultChannel` плагіна expo-notifications в app.config.ts. */
@@ -108,7 +108,7 @@ export function planReminders(item: WatchlistItem, now: Date = new Date()): Plan
 
     const title =
       days === 0
-        ? `🎬 «${item.title}» — прем’єра сьогодні!`
+        ? `🎬 «${item.title}» — уже сьогодні!`
         : `«${item.title}» — через ${days} ${pluralUk(days, 'день', 'дні', 'днів')}`;
     return [{ days, fireAt, title, body: description }];
   });
@@ -128,7 +128,11 @@ export async function rescheduleReminders(item: WatchlistItem, { askPermission }
   await cancelReminders(item.notificationIds);
 
   const planned = planReminders(item);
-  if (planned.length === 0) return { ids: [] as string[], permission: null };
+  if (planned.length === 0) {
+    // Дати ще немає: дозвіл просимо зараз, бо коли її оголосять, застосунок може бути закритий.
+    const waiting = askPermission && !item.release && item.reminderDays.length > 0;
+    return { ids: [] as string[], permission: waiting ? await ensureNotificationPermission(true) : null };
+  }
 
   const permission = await ensureNotificationPermission(askPermission);
   if (permission !== 'granted') return { ids: [] as string[], permission };
@@ -147,6 +151,21 @@ export async function rescheduleReminders(item: WatchlistItem, { askPermission }
     ),
   );
   return { ids, permission };
+}
+
+/** Одразу повідомляє, що стала відома дата нового сезону. Дозвіл тут не запитуємо. */
+export async function notifySeasonDate(item: WatchlistItem, season: NextSeason): Promise<void> {
+  if ((await ensureNotificationPermission(false)) !== 'granted') return;
+
+  const data: ReleaseNotificationData = { mediaType: item.mediaType, id: item.id };
+  await Notifications.scheduleNotificationAsync({
+    content: {
+      title: `«${item.title}»: відома дата нового сезону`,
+      body: describeNextSeason(season),
+      data,
+    },
+    trigger: { channelId: RELEASES_CHANNEL_ID },
+  });
 }
 
 export function isReleaseNotificationData(value: unknown): value is ReleaseNotificationData {

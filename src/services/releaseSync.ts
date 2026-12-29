@@ -1,5 +1,6 @@
 import { queryKeys } from '@/api/queries';
 import { getMediaDetails } from '@/api/tmdb';
+import { runPool } from '@/lib/pool';
 import { queryClient } from '@/lib/queryClient';
 import { useWatchlist, type ReleaseChange, type WatchlistItem } from '@/store/watchlist';
 
@@ -7,24 +8,13 @@ import { useWatchlist, type ReleaseChange, type WatchlistItem } from '@/store/wa
 const SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const CONCURRENCY = 4;
 
-type ChangeListener = (changes: ReleaseChange[]) => void;
+type ChangeListener = (changes: ReleaseChange[]) => void | Promise<void>;
 const listeners = new Set<ChangeListener>();
 
 /** Підписка на перенесення/оновлення дат (етап 4: перепланування сповіщень і календаря). */
 export function onReleasesChanged(listener: ChangeListener): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
-}
-
-async function runPool<T>(items: T[], limit: number, worker: (item: T) => Promise<void>) {
-  let cursor = 0;
-  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    while (cursor < items.length) {
-      const item = items[cursor++]!;
-      await worker(item);
-    }
-  });
-  await Promise.all(runners);
 }
 
 async function syncItem(item: WatchlistItem): Promise<ReleaseChange | null> {
@@ -34,6 +24,9 @@ async function syncItem(item: WatchlistItem): Promise<ReleaseChange | null> {
     queryKey: queryKeys.details(item.mediaType, item.id),
     queryFn: ({ signal }) => getMediaDetails(item.mediaType, item.id, signal),
     staleTime: 0,
+    // У фоні React Query ставить повтори на паузу, і синхронізація зависла б.
+    // Невдалий тайтл перевіриться наступного разу.
+    retry: false,
   });
   return useWatchlist.getState().applyDetails(details);
 }
@@ -63,7 +56,7 @@ export function syncReleases({ force = false }: { force?: boolean } = {}): Promi
       }
     });
 
-    if (changes.length > 0) listeners.forEach((listener) => listener(changes));
+    if (changes.length > 0) await Promise.all([...listeners].map((listener) => listener(changes)));
     return changes;
   })().finally(() => {
     inFlight = null;

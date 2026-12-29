@@ -3,7 +3,7 @@ import { Alert, Linking } from 'react-native';
 
 import { queryKeys } from '@/api/queries';
 import { getMediaDetails } from '@/api/tmdb';
-import type { MediaType } from '@/api/types';
+import type { MediaType, TrackedReleaseType } from '@/api/types';
 import { queryClient } from '@/lib/queryClient';
 import type { PermissionResult } from '@/services/notifications';
 import { trackTitle, untrackTitle } from '@/services/tracking';
@@ -30,7 +30,7 @@ export function useWatchlistToggle(mediaType: MediaType, id: number) {
   const isTracked = useWatchlist((state) => key in state.items);
   const [pending, setPending] = useState(false);
 
-  const toggle = useCallback(async () => {
+  const toggle = useCallback(async (releaseType?: TrackedReleaseType) => {
     if (key in useWatchlist.getState().items) {
       await untrackTitle(key);
       return;
@@ -42,7 +42,7 @@ export function useWatchlistToggle(mediaType: MediaType, id: number) {
         queryKey: queryKeys.details(mediaType, id),
         queryFn: ({ signal }) => getMediaDetails(mediaType, id, signal),
       });
-      const permission = await trackTitle(details);
+      const permission = await trackTitle(details, releaseType);
       alertIfNotificationsBlocked(permission);
     } catch (error) {
       Alert.alert('Не вдалося додати', error instanceof Error ? error.message : 'Спробуй ще раз');
