@@ -2,8 +2,15 @@ import * as DocumentPicker from 'expo-document-picker';
 import { File, Paths } from 'expo-file-system';
 import * as Sharing from 'expo-sharing';
 
-import { RELEASE_KIND_LABEL } from '@/api/release';
-import type { IsoDate, ReleaseInfo, ReleaseKind } from '@/api/types';
+import { providerLogoUrl, RELEASE_KIND_LABEL } from '@/api/release';
+import type {
+  DigitalReleaseRegion,
+  IsoDate,
+  ReleaseInfo,
+  ReleaseKind,
+  StreamingAccessType,
+  UaStreamingProvider,
+} from '@/api/types';
 import { todayIsoDate, toIsoDate } from '@/lib/date';
 import { DEFAULT_REMINDER_DAYS, useWatchlist, inferReleaseType, watchlistKey, type WatchlistItem } from '@/store/watchlist';
 
@@ -69,6 +76,45 @@ function parseOptionalDate(value: unknown): IsoDate | null | undefined {
   return typeof value === 'string' ? toIsoDate(value) : undefined;
 }
 
+function parseDigitalRegion(value: unknown): DigitalReleaseRegion | null | undefined {
+  if (value === null) return null;
+  if (value === 'UA' || value === 'US' || value === 'GLOBAL') return value;
+  return undefined;
+}
+
+function parseOptionalString(value: unknown): string | null | undefined {
+  if (value === null) return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  }
+  return undefined;
+}
+
+const STREAMING_ACCESS_TYPES = new Set<StreamingAccessType>(['flatrate', 'rent', 'buy', 'free']);
+
+function parseUaProviders(value: unknown): UaStreamingProvider[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<number>();
+  const out: UaStreamingProvider[] = [];
+
+  for (const raw of value) {
+    if (!isRecord(raw)) continue;
+    const { providerId, providerName, logoPath, accessType } = raw;
+    if (typeof providerId !== 'number' || !Number.isInteger(providerId) || seen.has(providerId)) continue;
+    if (typeof providerName !== 'string' || !providerName.trim()) continue;
+    if (typeof accessType !== 'string' || !STREAMING_ACCESS_TYPES.has(accessType as StreamingAccessType)) continue;
+    seen.add(providerId);
+    out.push({
+      providerId,
+      providerName: providerName.trim(),
+      logoPath: typeof logoPath === 'string' ? providerLogoUrl(logoPath) : null,
+      accessType: accessType as StreamingAccessType,
+    });
+  }
+  return out;
+}
+
 function parseItem(value: unknown): WatchlistItem | null {
   if (!isRecord(value)) return null;
   const { id, mediaType, title } = value;
@@ -94,6 +140,14 @@ function parseItem(value: unknown): WatchlistItem | null {
     trackedReleaseType: type === 'theatrical' || type === 'digital' ? type : inferReleaseType(release),
     theatricalReleaseDate: parseOptionalDate(value.theatricalReleaseDate),
     digitalReleaseDate: parseOptionalDate(value.digitalReleaseDate),
+    ...(mediaType === 'movie'
+      ? {
+          digitalReleaseRegion: parseDigitalRegion(value.digitalReleaseRegion),
+          digitalReleaseNote: parseOptionalString(value.digitalReleaseNote),
+          uaStreamingProviders: parseUaProviders(value.uaStreamingProviders),
+          uaWatchLink: parseOptionalString(value.uaWatchLink),
+        }
+      : {}),
     announcedSeason:
       typeof value.announcedSeason === 'number' && value.announcedSeason >= 0 ? value.announcedSeason : undefined,
     previousReleaseDate: typeof value.previousReleaseDate === 'string' ? toIsoDate(value.previousReleaseDate) : null,

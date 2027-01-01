@@ -5,15 +5,23 @@ import { Ionicons } from '@expo/vector-icons';
 import { Stack, useLocalSearchParams } from 'expo-router';
 
 import { useMediaDetails } from '@/api/queries';
-import { defaultReleaseType, trackedRelease } from '@/api/release';
+import { defaultReleaseType, digitalRegionFromRelease, trackedRelease } from '@/api/release';
 import { backdropUrl, posterUrl } from '@/api/tmdb';
-import type { MediaDetails, MediaType, MovieReleases, ReleaseInfo, TrackedReleaseType } from '@/api/types';
+import type {
+  DigitalReleaseRegion,
+  MediaDetails,
+  MediaType,
+  MovieReleases,
+  ReleaseInfo,
+  TrackedReleaseType,
+} from '@/api/types';
 import { ActionButton } from '@/components/ActionButton';
 import { Countdown } from '@/components/Countdown';
 import { InfoLine } from '@/components/InfoLine';
 import { ReminderPicker } from '@/components/ReminderPicker';
 import { SegmentedControl, type Segment } from '@/components/SegmentedControl';
 import { StateView } from '@/components/StateView';
+import { UaWhereToWatch } from '@/components/UaWhereToWatch';
 import { alertIfNotificationsBlocked, useWatchlistToggle } from '@/hooks/useWatchlistToggle';
 import { formatDateUk, todayIsoDate, yearOf } from '@/lib/date';
 import { describeNextSeason, describeRelease, describeReleaseDate } from '@/lib/releaseLabel';
@@ -105,7 +113,12 @@ function DetailsContent({ details }: { details: MediaDetails }) {
 
       <Section>
         {details.movieReleases ? (
-          <MovieReleaseDates releases={details.movieReleases} selected={releaseType} onSelect={selectReleaseType} />
+          <MovieReleaseDates
+            releases={details.movieReleases}
+            digitalRegion={details.digitalReleaseRegion ?? digitalRegionFromRelease(details.movieReleases.digital)}
+            selected={releaseType}
+            onSelect={selectReleaseType}
+          />
         ) : (
           <Text style={styles.releaseLabel}>{describeRelease(release)}</Text>
         )}
@@ -121,6 +134,16 @@ function DetailsContent({ details }: { details: MediaDetails }) {
           </View>
         )}
       </Section>
+
+      {details.mediaType === 'movie' && (
+        <Section title="Де дивитися в Україні">
+          <UaWhereToWatch
+            providers={details.uaStreamingProviders ?? tracked?.uaStreamingProviders ?? []}
+            digitalReleaseNote={details.digitalReleaseNote ?? tracked?.digitalReleaseNote}
+            watchLink={details.uaWatchLink ?? tracked?.uaWatchLink}
+          />
+        </Section>
+      )}
 
       <View style={styles.actions}>
         <ActionButton
@@ -149,16 +172,53 @@ function DetailsContent({ details }: { details: MediaDetails }) {
 
 interface MovieReleaseDatesProps {
   releases: MovieReleases;
+  digitalRegion: DigitalReleaseRegion | null;
   selected: TrackedReleaseType;
   onSelect: (type: TrackedReleaseType) => void;
 }
 
-function MovieReleaseDates({ releases, selected, onSelect }: MovieReleaseDatesProps) {
+function digitalRowLabels(release: ReleaseInfo | null, region: DigitalReleaseRegion | null) {
+  if (!release) {
+    return { label: 'Цифровий реліз', value: 'Ще не оголошено', sublabel: undefined };
+  }
+  switch (region) {
+    case 'UA':
+      return { label: 'Цифровий реліз (UA)', value: formatDateUk(release.date), sublabel: undefined };
+    case 'US':
+      return {
+        label: 'Цифровий реліз (US)',
+        value: formatDateUk(release.date),
+        sublabel: 'Дата для США — в Україні ще не підтверджено',
+      };
+    case 'GLOBAL':
+    case null:
+      return {
+        label: 'Цифровий реліз (світ)',
+        value: formatDateUk(release.date),
+        sublabel: 'Світова дата — в Україні ще не підтверджено',
+      };
+  }
+}
+
+function MovieReleaseDates({ releases, digitalRegion, selected, onSelect }: MovieReleaseDatesProps) {
+  const digital = digitalRowLabels(releases.digital, digitalRegion);
+
   return (
     <>
       <View style={styles.dates}>
-        <ReleaseDateRow icon="film-outline" label="У кіно" release={releases.theatrical} />
-        <ReleaseDateRow icon="tv-outline" label="Цифровий реліз" release={releases.digital} />
+        <ReleaseDateRow
+          icon="film-outline"
+          label="У кіно"
+          value={describeReleaseDate(releases.theatrical)}
+          isUnknown={!releases.theatrical}
+        />
+        <ReleaseDateRow
+          icon="tv-outline"
+          label={digital.label}
+          sublabel={digital.sublabel}
+          value={digital.value}
+          isUnknown={!releases.digital}
+        />
       </View>
       <View style={styles.releaseType}>
         <Text style={styles.releaseTypeLabel}>Відстежувати:</Text>
@@ -170,12 +230,27 @@ function MovieReleaseDates({ releases, selected, onSelect }: MovieReleaseDatesPr
   );
 }
 
-function ReleaseDateRow({ icon, label, release }: { icon: 'film-outline' | 'tv-outline'; label: string; release: ReleaseInfo | null }) {
+function ReleaseDateRow({
+  icon,
+  label,
+  sublabel,
+  value,
+  isUnknown = false,
+}: {
+  icon: 'film-outline' | 'tv-outline';
+  label: string;
+  sublabel?: string;
+  value: string;
+  isUnknown?: boolean;
+}) {
   return (
-    <View style={styles.dateRow}>
-      <Ionicons name={icon} size={16} color={colors.textMuted} />
-      <Text style={styles.dateLabel}>{label}</Text>
-      <Text style={[styles.dateValue, !release && styles.dateUnknown]}>{describeReleaseDate(release)}</Text>
+    <View style={styles.dateBlock}>
+      <View style={styles.dateRow}>
+        <Ionicons name={icon} size={16} color={colors.textMuted} />
+        <Text style={styles.dateLabel}>{label}</Text>
+        <Text style={[styles.dateValue, isUnknown && styles.dateUnknown]}>{value}</Text>
+      </View>
+      {sublabel && <Text style={styles.dateSublabel}>{sublabel}</Text>}
     </View>
   );
 }
@@ -350,8 +425,10 @@ const styles = StyleSheet.create({
   sectionTitle: { color: colors.text, fontSize: 17, fontWeight: '700' },
   releaseLabel: { color: colors.text, fontSize: 15, fontWeight: '600' },
   dates: { gap: spacing.sm },
+  dateBlock: { gap: 2 },
   dateRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   dateLabel: { color: colors.textMuted, fontSize: 14 },
+  dateSublabel: { color: colors.warning, fontSize: 12, marginLeft: 16 + spacing.sm },
   dateValue: { flex: 1, color: colors.text, fontSize: 14, fontWeight: '600', textAlign: 'right' },
   dateUnknown: { color: colors.textMuted, fontWeight: '400' },
   releaseType: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },

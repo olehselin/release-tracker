@@ -39,12 +39,15 @@
   },
   "scripts": {
     "start": "node ./node_modules/expo/bin/cli start --dev-client",
+    "start:dev": "expo start --dev-client",
     "android": "node ./node_modules/expo/bin/cli run:android",
     "ios": "node ./node_modules/expo/bin/cli run:ios",
     "typecheck": "node ./node_modules/typescript/bin/tsc --noEmit",
     "doctor": "npx --yes expo-doctor",
-    "build:apk": "npx --yes eas-cli@latest build -p android --profile preview",
-    "build:dev": "npx --yes eas-cli@latest build -p android --profile development"
+    "build:dev-client": "npx --yes eas-cli@latest build --profile development --platform android",
+    "build:dev": "npx --yes eas-cli@latest build -p android --profile development",
+    "build:preview": "npx --yes eas-cli@latest build --profile preview --platform android",
+    "build:apk": "npx --yes eas-cli@latest build -p android --profile preview"
   },
   "private": true
 }

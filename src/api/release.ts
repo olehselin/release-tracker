@@ -2,16 +2,21 @@ import { parseIsoDate, todayIsoDate, toIsoDate } from '@/lib/date';
 
 import {
   TmdbReleaseType,
+  type DigitalReleaseRegion,
   type IsoDate,
   type MediaDetails,
   type MovieReleases,
   type NextSeason,
   type ReleaseInfo,
   type ReleaseKind,
+  type StreamingAccessType,
   type TmdbMovieDetails,
   type TmdbReleaseDate,
   type TmdbTvDetails,
+  type TmdbWatchProvider,
+  type TmdbWatchProvidersResponse,
   type TrackedReleaseType,
+  type UaStreamingProvider,
 } from './types';
 
 export const RELEASE_REGION = 'UA';
@@ -121,6 +126,35 @@ export function resolveMovieRelease(
   return primary ? { date: primary, kind: 'primary' } : null;
 }
 
+export interface ResolvedMovieDigitalMeta {
+  region: DigitalReleaseRegion | null;
+  note: string | null;
+}
+
+/** Витягує примітку (наприклад, "Netflix", "MEGOGO") із українських Digital-записів (type === 4). */
+function extractUaDigitalNote(uaDates: readonly TmdbReleaseDate[]): string | null {
+  const notes = uaDates
+    .filter((d) => d.type === TmdbReleaseType.Digital)
+    .map((d) => d.note.trim())
+    .filter((note) => note.length > 0);
+
+  if (notes.length === 0) return null;
+  return [...new Set(notes)].join(', ');
+}
+
+/** Визначає регіон походження цифрової дати за її ReleaseKind. */
+export function digitalRegionFromRelease(digital: ReleaseInfo | null): DigitalReleaseRegion | null {
+  if (!digital) return null;
+  switch (digital.kind) {
+    case 'digital_ua':
+      return 'UA';
+    case 'digital_us':
+      return 'US';
+    default:
+      return 'GLOBAL';
+  }
+}
+
 /**
  * Обидва релізи фільму окремо. Для кожного: Україна → США → найраніша дата у світі.
  * Для кіно в Україні майбутній показ (зокрема повторний) важливіший за минулий.
@@ -153,6 +187,71 @@ export function resolveMovieReleases(
     (digital ? null : info(toIsoDate(movie.release_date), 'primary'));
 
   return { theatrical, digital };
+}
+
+/** Метадані цифрового релізу фільму: чесний регіон дати (UA / US / GLOBAL) і примітка платформи для UA. */
+export function resolveMovieDigitalMeta(
+  movie: Pick<TmdbMovieDetails, 'release_dates'>,
+  digital: ReleaseInfo | null,
+): ResolvedMovieDigitalMeta {
+  const uaDates = movie.release_dates?.results.find((r) => r.iso_3166_1 === RELEASE_REGION)?.release_dates ?? [];
+  return {
+    region: digitalRegionFromRelease(digital),
+    note: extractUaDigitalNote(uaDates),
+  };
+}
+
+const PROVIDER_LOGO_BASE_URL = 'https://image.tmdb.org/t/p/w92';
+
+export function providerLogoUrl(path: string | null | undefined): string | null {
+  if (!path) return null;
+  if (path.startsWith('http://') || path.startsWith('https://')) return path;
+  return `${PROVIDER_LOGO_BASE_URL}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+export interface ResolvedUaWatchProviders {
+  providers: UaStreamingProvider[];
+  link: string | null;
+}
+
+/**
+ * Збирає українські стрімінгові платформи з блоку watch/providers.results.UA
+ * у порядку пріоритету доступу (підписка → безкоштовно → оренда → купівля) без дублікатів за provider_id.
+ */
+export function resolveUaWatchProviders(response?: TmdbWatchProvidersResponse): ResolvedUaWatchProviders {
+  const ua = response?.results?.[RELEASE_REGION];
+  if (!ua) return { providers: [], link: null };
+
+  const buckets: readonly { accessType: StreamingAccessType; list: readonly TmdbWatchProvider[] | undefined }[] = [
+    { accessType: 'flatrate', list: ua.flatrate },
+    { accessType: 'free', list: ua.free },
+    { accessType: 'free', list: ua.ads },
+    { accessType: 'rent', list: ua.rent },
+    { accessType: 'buy', list: ua.buy },
+  ];
+
+  const seen = new Set<number>();
+  const providers: UaStreamingProvider[] = [];
+
+  for (const bucket of buckets) {
+    if (!bucket.list || bucket.list.length === 0) continue;
+    const sorted = [...bucket.list].sort((a, b) => (a.display_priority ?? 999) - (b.display_priority ?? 999));
+
+    for (const raw of sorted) {
+      const name = raw.provider_name.trim();
+      if (!name || seen.has(raw.provider_id)) continue;
+      seen.add(raw.provider_id);
+      providers.push({
+        providerId: raw.provider_id,
+        providerName: name,
+        logoPath: providerLogoUrl(raw.logo_path),
+        accessType: bucket.accessType,
+      });
+    }
+  }
+
+  const link = typeof ua.link === 'string' && ua.link.trim() ? ua.link.trim() : null;
+  return { providers, link };
 }
 
 /** Реліз, від якого рахуємо таймер і нагадування. Для серіалів обраний тип не має значення. */
@@ -234,7 +333,7 @@ export const RELEASE_KIND_LABEL: Record<ReleaseKind, string> = {
   theatrical_us: 'У кіно у США',
   digital_us: 'Цифровий реліз у США',
   theatrical_world: 'Світова прем’єра в кіно',
-  digital_world: 'Цифровий реліз',
+  digital_world: 'Цифровий реліз у світі',
   primary: 'Дата релізу',
   next_episode: 'Наступна серія',
   new_season: 'Новий сезон',

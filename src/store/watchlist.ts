@@ -2,8 +2,17 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 
-import { defaultReleaseType, trackedRelease } from '@/api/release';
-import type { IsoDate, MediaDetails, MediaType, NextSeason, ReleaseInfo, TrackedReleaseType } from '@/api/types';
+import { defaultReleaseType, digitalRegionFromRelease, trackedRelease } from '@/api/release';
+import type {
+  DigitalReleaseRegion,
+  IsoDate,
+  MediaDetails,
+  MediaType,
+  NextSeason,
+  ReleaseInfo,
+  TrackedReleaseType,
+  UaStreamingProvider,
+} from '@/api/types';
 
 import { WATCHLIST_STORAGE_KEY, WATCHLIST_STORAGE_VERSION } from './keys';
 
@@ -35,6 +44,14 @@ export interface WatchlistItem {
   /** Обидві дати фільму. undefined — серіал або запис, ще не звірений із TMDB. */
   theatricalReleaseDate?: IsoDate | null;
   digitalReleaseDate?: IsoDate | null;
+  /** Регіон походження цифрової дати (UA / US / GLOBAL). */
+  digitalReleaseRegion?: DigitalReleaseRegion | null;
+  /** Примітка з TMDB для цифрового релізу в Україні (наприклад, платформа "Netflix", "MEGOGO"). */
+  digitalReleaseNote?: string | null;
+  /** Українські стрімінгові платформи з TMDB watch/providers (регіон UA). */
+  uaStreamingProviders?: UaStreamingProvider[];
+  /** Посилання на сторінку JustWatch / TMDB для України. */
+  uaWatchLink?: string | null;
   /** Немає в записах, збережених до появи цього поля, — з'явиться після синхронізації. */
   nextSeason?: NextSeason | null;
   /**
@@ -87,17 +104,30 @@ function datedSeason({ release, nextSeason }: Pick<MediaDetails, 'release' | 'ne
   return null;
 }
 
-function movieDates({ movieReleases }: MediaDetails) {
-  if (!movieReleases) return {};
+function movieDates(details: MediaDetails) {
+  if (!details.movieReleases) return {};
   return {
-    theatricalReleaseDate: movieReleases.theatrical?.date ?? null,
-    digitalReleaseDate: movieReleases.digital?.date ?? null,
+    theatricalReleaseDate: details.movieReleases.theatrical?.date ?? null,
+    digitalReleaseDate: details.movieReleases.digital?.date ?? null,
+    digitalReleaseRegion: details.digitalReleaseRegion ?? digitalRegionFromRelease(details.movieReleases.digital),
+    digitalReleaseNote: details.digitalReleaseNote ?? null,
+    uaStreamingProviders: details.uaStreamingProviders ?? [],
+    uaWatchLink: details.uaWatchLink ?? null,
   };
 }
 
 /** Тип для записів без цього поля: лишаємо той реліз, дату якого вони вже показують. */
 export function inferReleaseType(release: ReleaseInfo | null): TrackedReleaseType {
   return release?.kind.startsWith('digital') ? 'digital' : 'theatrical';
+}
+
+/** Повертає обраний тип релізу фільму з fallback для старих записів, де поле ще не задано. */
+export function resolveTrackedReleaseType(
+  item: Pick<WatchlistItem, 'release'> & Partial<Pick<WatchlistItem, 'trackedReleaseType'>>,
+): TrackedReleaseType {
+  return item.trackedReleaseType === 'digital' || item.trackedReleaseType === 'theatrical'
+    ? item.trackedReleaseType
+    : inferReleaseType(item.release);
 }
 
 type StoredItem = Omit<WatchlistItem, 'trackedReleaseType'> & Partial<Pick<WatchlistItem, 'trackedReleaseType'>>;
@@ -110,7 +140,7 @@ function upgradeItems(items: Record<WatchlistKey, StoredItem>): Record<Watchlist
   return Object.fromEntries(
     Object.entries(items).map(([key, item]) => [
       key,
-      { ...item, trackedReleaseType: item.trackedReleaseType ?? inferReleaseType(item.release) },
+      { ...item, trackedReleaseType: resolveTrackedReleaseType(item) },
     ]),
   ) as Record<WatchlistKey, WatchlistItem>;
 }
@@ -280,3 +310,22 @@ export function groupWatchlist(items: Iterable<WatchlistItem>, today: IsoDate): 
 export function nextUpcoming(items: Iterable<WatchlistItem>, today: IsoDate): WatchlistItem | null {
   return groupWatchlist(items, today).upcoming[0] ?? null;
 }
+
+// ───────────── Стан фільтрів екрана «Відстежую» ─────────────
+
+export type MovieReleaseFilter = 'all' | TrackedReleaseType;
+
+interface WatchlistFilterState {
+  category: MediaType;
+  movieFilter: MovieReleaseFilter;
+  setCategory: (category: MediaType) => void;
+  setMovieFilter: (movieFilter: MovieReleaseFilter) => void;
+}
+
+/** Зберігає активну вкладку та підфільтр між переходами на екран деталей та іншими вкладками. */
+export const useWatchlistFilters = create<WatchlistFilterState>((set) => ({
+  category: 'movie',
+  movieFilter: 'all',
+  setCategory: (category) => set({ category }),
+  setMovieFilter: (movieFilter) => set({ movieFilter }),
+}));

@@ -6,7 +6,14 @@ import { colors, radius, spacing } from '@/theme/colors';
 
 type Props =
   | { kind: 'loading' }
-  | { kind: 'empty'; title: string; hint?: string; icon?: ComponentProps<typeof Ionicons>['name'] }
+  | {
+      kind: 'empty';
+      title: string;
+      hint?: string;
+      icon?: ComponentProps<typeof Ionicons>['name'];
+      actionLabel?: string;
+      onAction?: () => void;
+    }
   | { kind: 'error'; message: string; onRetry?: () => void };
 
 export function StateView(props: Props) {
@@ -37,6 +44,15 @@ export function StateView(props: Props) {
       <Ionicons name={props.icon ?? 'search-outline'} size={40} color={colors.textMuted} />
       <Text style={styles.title}>{props.title}</Text>
       {props.hint && <Text style={styles.hint}>{props.hint}</Text>}
+      {props.actionLabel && props.onAction && (
+        <Pressable
+          onPress={props.onAction}
+          style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
+          accessibilityRole="button"
+        >
+          <Text style={styles.buttonText}>{props.actionLabel}</Text>
+        </Pressable>
+      )}
     </View>
   );
 }
@@ -58,5 +74,6 @@ const styles = StyleSheet.create({
     backgroundColor: colors.accent,
     borderRadius: radius.md,
   },
+  buttonPressed: { opacity: 0.85 },
   buttonText: { color: colors.text, fontWeight: '600' },
 });

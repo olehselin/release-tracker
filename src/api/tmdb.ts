@@ -2,7 +2,15 @@ import { env } from '@/config/env';
 import { todayIsoDate, toIsoDate } from '@/lib/date';
 import { runPool } from '@/lib/pool';
 
-import { RELEASE_REGION, resolveMovieRelease, resolveMovieReleases, resolveNextSeason, resolveTvRelease } from './release';
+import {
+  RELEASE_REGION,
+  resolveMovieDigitalMeta,
+  resolveMovieRelease,
+  resolveMovieReleases,
+  resolveNextSeason,
+  resolveTvRelease,
+  resolveUaWatchProviders,
+} from './release';
 import type {
   IsoDate,
   MediaDetails,
@@ -313,11 +321,15 @@ export async function getUpcoming(mediaType: MediaType, signal?: AbortSignal): P
 
 export async function getMediaDetails(mediaType: MediaType, id: number, signal?: AbortSignal): Promise<MediaDetails> {
   if (mediaType === 'movie') {
-    const params = { append_to_response: 'release_dates' };
+    const params = { append_to_response: 'release_dates,watch/providers' };
     const movie = await tmdbFetch<TmdbMovieDetails>(`/movie/${id}`, { ...params, language: PRIMARY_LANGUAGE }, signal);
     const fallback = movie.overview.trim()
       ? null
       : await tmdbFetch<TmdbMovieDetails>(`/movie/${id}`, { language: FALLBACK_LANGUAGE }, signal).catch(() => null);
+
+    const movieReleases = resolveMovieReleases(movie);
+    const digitalMeta = resolveMovieDigitalMeta(movie, movieReleases.digital);
+    const uaWatch = resolveUaWatchProviders(movie['watch/providers']);
 
     return {
       ...fromMovie(movie),
@@ -327,7 +339,11 @@ export async function getMediaDetails(mediaType: MediaType, id: number, signal?:
       status: movie.status,
       runtime: movie.runtime,
       release: resolveMovieRelease(movie),
-      movieReleases: resolveMovieReleases(movie),
+      movieReleases,
+      digitalReleaseRegion: digitalMeta.region,
+      digitalReleaseNote: digitalMeta.note,
+      uaStreamingProviders: uaWatch.providers,
+      uaWatchLink: uaWatch.link,
     };
   }
 

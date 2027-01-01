@@ -64,12 +64,33 @@ export interface TmdbGenre {
   name: string;
 }
 
+export interface TmdbWatchProvider {
+  provider_id: number;
+  provider_name: string;
+  logo_path: string | null;
+  display_priority?: number;
+}
+
+export interface TmdbCountryWatchProviders {
+  link?: string;
+  flatrate?: TmdbWatchProvider[];
+  rent?: TmdbWatchProvider[];
+  buy?: TmdbWatchProvider[];
+  free?: TmdbWatchProvider[];
+  ads?: TmdbWatchProvider[];
+}
+
+export interface TmdbWatchProvidersResponse {
+  results?: Record<string, TmdbCountryWatchProviders | undefined>;
+}
+
 export interface TmdbMovieDetails extends TmdbMovieListItem {
   runtime: number | null;
   status: string;
   genres: TmdbGenre[];
   tagline: string;
   release_dates?: TmdbReleaseDatesResponse;
+  'watch/providers'?: TmdbWatchProvidersResponse;
 }
 
 export interface TmdbEpisodeToAir {
@@ -148,6 +169,20 @@ export interface ReleaseInfo {
 /** Який реліз фільму відстежує користувач. */
 export type TrackedReleaseType = 'theatrical' | 'digital';
 
+/** З якого регіону взято дату цифрового релізу (чесна індикація, якщо дати для UA ще немає). */
+export type DigitalReleaseRegion = 'UA' | 'US' | 'GLOBAL';
+
+/** Тип доступу до фільму на стрімінговій платформі. */
+export type StreamingAccessType = 'flatrate' | 'rent' | 'buy' | 'free';
+
+/** Українська стрімінгова платформа з TMDB watch/providers (регіон UA). */
+export interface UaStreamingProvider {
+  providerId: number;
+  providerName: string;
+  logoPath: string | null;
+  accessType: StreamingAccessType;
+}
+
 /** Обидва релізи фільму; null — дату ще не оголошено. */
 export type MovieReleases = Record<TrackedReleaseType, ReleaseInfo | null>;
 
@@ -160,4 +195,12 @@ export interface MediaDetails extends Omit<MediaSummary, 'release'> {
   release: ReleaseInfo | null;
   /** Лише для фільмів: кіно й цифра окремо, щоб користувач обрав, що відстежувати. */
   movieReleases?: MovieReleases;
+  /** Лише для фільмів: регіон походження дати цифрового релізу. */
+  digitalReleaseRegion?: DigitalReleaseRegion | null;
+  /** Лише для фільмів: примітка TMDB до цифрового релізу в Україні (наприклад, назва платформи). */
+  digitalReleaseNote?: string | null;
+  /** Лише для фільмів: список українських стрімінгів із watch/providers (UA). */
+  uaStreamingProviders?: UaStreamingProvider[];
+  /** Лише для фільмів: посилання на сторінку JustWatch / TMDB для України. */
+  uaWatchLink?: string | null;
 }

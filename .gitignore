@@ -42,3 +42,7 @@ yarn-error.*
 
 # secrets
 .env
+
+# lockfiles інших пакетних менеджерів (проєкт використовує npm + package-lock.json для EAS npm ci)
+pnpm-lock.yaml
+yarn.lock

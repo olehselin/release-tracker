@@ -50,6 +50,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
     predictiveBackGestureEnabled: false,
   },
   plugins: [
+    "expo-dev-client",
     "expo-router",
     [
       "expo-splash-screen",
